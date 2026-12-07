@@ -18,7 +18,7 @@ jobs:
           SCHEDULE: ${{ github.event.schedule }}
         run: |
           python3 - <<'PY'
-          import os, json, sys, urllib.request, urllib.error
+          import os, json, sys, gzip, zlib, urllib.request, urllib.error
 
           WEBHOOK = os.environ.get("DINGTALK_WEBHOOK_URL", "").strip()
           if not WEBHOOK:
@@ -37,9 +37,31 @@ jobs:
           errors = []
 
           def get_json(url):
-              req = urllib.request.Request(url, headers={"User-Agent": "aihot-api/2.0.0"})
+              # AIHOT 接口强制要求压缩传输（Accept-Encoding: gzip/br），
+              # 不带这个头会直接返回 406 compression_required。
+              req = urllib.request.Request(url, headers={
+                  "User-Agent": "aihot-api/2.0.0",
+                  "Accept": "application/json",
+                  "Accept-Encoding": "gzip",
+              })
               with urllib.request.urlopen(req, timeout=30) as r:
-                  return json.loads(r.read().decode("utf-8"))
+                  raw = r.read()
+                  enc = (r.headers.get("Content-Encoding") or "").lower()
+              if enc == "gzip":
+                  raw = gzip.decompress(raw)
+              elif enc == "deflate":
+                  raw = zlib.decompress(raw)
+              elif enc == "br":
+                  try:
+                      import brotli
+                      raw = brotli.decompress(raw)
+                  except ImportError:
+                      raise RuntimeError("响应为 br 压缩但缺少 brotli 依赖")
+              text = raw.decode("utf-8")
+              try:
+                  return json.loads(text)
+              except Exception:
+                  raise RuntimeError(f"接口返回非 JSON（前200字符）: {text[:200]}")
 
           def send(title, text):
               payload = {"msgtype": "markdown", "markdown": {"title": title, "text": text}}
